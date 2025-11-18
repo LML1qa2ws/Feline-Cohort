@@ -1,0 +1,304 @@
+---
+title: "ICB-AKK"
+output: html_document
+
+---
+
+          
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning=FALSE, message=FALSE)
+```
+
+
+```{r cars}
+library(vegan)
+library(picante)
+library(phyloseq)
+library(plyr)
+library(ggplot2)
+library(dplyr)
+library(reshape2)
+library(patchwork) #拼图
+library(cowplot)
+library(ggpubr) #统计
+library(GUniFrac)
+library(microbiome)
+library(circlize)
+library(microeco)
+library(file2meco)
+library(ggimage)
+library(MicEco)
+suppressWarnings(suppressMessages(library(amplicon)))
+
+```
+
+
+## make phyloseq of 16S
+
+## Figure 1
+
+```{r}
+setwd("C:/Users/lihui/Desktop/公司/zhanghe/张贺--宠物猫肠道菌群课题")
+
+sp <- read.csv('assembly/species.csv',header = T, sep = ',', row.names = 1)
+tax <- read.csv('assembly/taxa.csv',header = T, sep = ',', row.names = 1)
+metas <- read.csv('metas/meta.csv',header = T, sep = ',', row.names = 1)
+
+sp <- round(100000*sp,0)
+OTU = otu_table(sp, taxa_are_rows = TRUE)
+TAX = tax_table(as.matrix(tax))
+sampledata<- sample_data(metas)
+physeq.sp = merge_phyloseq(OTU, TAX, sampledata)
+
+## 过滤掉流行率小于1%的物种
+met = filter_taxa(physeq.sp , function(x) sum(x > 0) > (0.01*length(x)), TRUE)
+
+```
+
+
+
+## sFigure 1
+
+```{r}
+
+#Sex 
+col4<- c("#376b9c", "#ebc99c", "grey",  "#22405d", "#b15e4a")
+
+mets <- subset_samples(met, ids == "TRUE" & Sex != "")
+
+## 4组
+s.sh <- plot_richness(mets, "Sex",  measures=NULL)
+s.data <- s.sh$data
+my_comparisons <- list(c("Female", "Male"))
+   
+sub_s.data <- subset(s.data, variable %in% c("Observed"))
+p1 <- ggplot(data=sub_s.data, aes(x = Sex, y = value, group=Sex)) +
+    geom_boxplot(aes(x=Sex, fill=Sex), outlier.shape = NA, notch=FALSE) +
+    stat_summary(aes(x=Sex), fun.y=mean, geom="point", color = "white") +
+    geom_jitter(width=0.2, size=2, alpha = 0.7) +
+    scale_fill_manual(values=col4) +
+    theme(title=element_text(size=12,color="#4F4F4F"))+
+    stat_compare_means(comparisons = my_comparisons, paired = FALSE, color="black")+
+    theme(axis.text.x = element_text(size=12),axis.text.y = element_text(size=12)) + 
+    theme(panel.grid.major = element_blank(), panel.grid.minor = element_blank()) + 
+    theme(legend.title = element_blank())+ 
+    theme(legend.position='none')+
+    theme(plot.title = element_text(hjust = 0.5))+
+    labs(title= "", y="Observed MAGs", x="")+
+    theme_classic()
+                    
+sub_s.data <- subset(s.data, variable %in% c("Shannon"))
+p2 <- ggplot(data=sub_s.data, aes(x = Sex, y = value, group=Sex)) +
+    geom_boxplot(aes(x=Sex, fill=Sex), outlier.shape = NA, notch=FALSE) +
+    stat_summary(aes(x=Sex), fun.y=mean, geom="point", color = "white") +
+    geom_jitter(width=0.2, size=2, alpha = 0.7) +
+    scale_fill_manual(values=col4) +
+    theme(title=element_text(size=12,color="#4F4F4F"))+
+    stat_compare_means(comparisons = my_comparisons, paired = FALSE, color="black")+
+    theme(axis.text.x = element_text(size=12),axis.text.y = element_text(size=12)) + 
+    theme(panel.grid.major = element_blank(), panel.grid.minor = element_blank()) + 
+    theme(legend.title = element_blank())+ 
+    theme(legend.position='none')+
+    theme(plot.title = element_text(hjust = 0.5))+
+    labs(title= "", y="Shannon-index", x="")+
+    theme_classic()
+
+
+
+GP.ord <- ordinate(mets, "PCoA", "bray")
+data1<- plot_ordination(mets, GP.ord, color="Sex")
+data2 <- data1$data
+
+p3 <- ggscatter(data2, x= "Axis.1", y = "Axis.2", 
+          color = "Sex", palette = col4,
+          ellipse = TRUE,  
+          mean.point = FALSE, star.plot = FALSE,  
+          ellipse.level = 0.3,  
+          ggtheme = theme_minimal(),
+          rug = FALSE)+
+    xlab(data1[["labels"]][["x"]]) + ylab(data1[["labels"]][["y"]])+
+    theme(axis.title.x = element_text(size = 16,
+                                      face = "bold", 
+                                      vjust = 0.5, 
+                                      hjust = 0.5))+
+    theme(axis.title.y = element_text(size = 16,
+                                      face = "bold", 
+                                      vjust = 0.5, 
+                                      hjust = 0.5))+
+    theme_classic()
+
+
+meta <- meta(mets)
+dis_bray.f<- phyloseq::distance(mets, "bray")
+set.seed(002)
+adonis2(dis_bray.f~ meta$Sex, perm=999)
+
+
+
+#Sex
+
+mets <- subset_samples(met, ids == "TRUE" & Month != "")
+
+col4<- c("#376b9c", "#ebc99c", "#b15e4a")
+my_comparisons <- list(c("Young", "Adult"), c("Young", "Senior"), c("Senior", "Adult"))
+
+## 4组
+s.sh <- plot_richness(mets, "Sex",  measures=NULL)
+s.data <- s.sh$data
+s.data$Month <- factor(s.data$Month, levels = c("Young", "Adult", "Senior"))
+   
+sub_s.data <- subset(s.data, variable %in% c("Observed"))
+p4 <- ggplot(data=sub_s.data, aes(x = Month, y = value, group=Month)) +
+    geom_boxplot(aes(x=Month, fill=Month), outlier.shape = NA, notch=FALSE) +
+    stat_summary(aes(x=Month), fun.y=mean, geom="point", color = "white") +
+    geom_jitter(width=0.2, size=2, alpha = 0.7) +
+    scale_fill_manual(values=col4) +
+    theme(title=element_text(size=12,color="#4F4F4F"))+
+    stat_compare_means(comparisons = my_comparisons, paired = FALSE, color="black")+
+    theme(axis.text.x = element_text(size=12),axis.text.y = element_text(size=12)) + 
+    theme(panel.grid.major = element_blank(), panel.grid.minor = element_blank()) + 
+    theme(legend.title = element_blank())+ 
+    theme(legend.position='none')+
+    theme(plot.title = element_text(hjust = 0.5))+
+    labs(title= "", y="Observed MAGs", x="")+
+    theme_classic()
+                    
+sub_s.data <- subset(s.data, variable %in% c("Shannon"))
+p5 <- ggplot(data=sub_s.data, aes(x = Month, y = value, group=Month)) +
+    geom_boxplot(aes(x=Month, fill=Month), outlier.shape = NA, notch=FALSE) +
+    stat_summary(aes(x=Month), fun.y=mean, geom="point", color = "white") +
+    geom_jitter(width=0.2, size=2, alpha = 0.7) +
+    scale_fill_manual(values=col4) +
+    theme(title=element_text(size=12,color="#4F4F4F"))+
+    stat_compare_means(comparisons = my_comparisons, paired = FALSE, color="black")+
+    theme(axis.text.x = element_text(size=12),axis.text.y = element_text(size=12)) + 
+    theme(panel.grid.major = element_blank(), panel.grid.minor = element_blank()) + 
+    theme(legend.title = element_blank())+ 
+    theme(legend.position='none')+
+    theme(plot.title = element_text(hjust = 0.5))+
+    labs(title= "", y="Shannon-index", x="")+
+    theme_classic()
+
+
+GP.ord <- ordinate(mets, "PCoA", "bray")
+data1<- plot_ordination(mets, GP.ord, color="Sex")
+data2 <- data1$data
+data2$Month <- factor(data2$Month, levels = c("Young", "Adult", "Senior"))
+p6 <- ggscatter(data2, x= "Axis.1", y = "Axis.2", 
+          color = "Month", palette = col4,
+          ellipse = TRUE,  
+          mean.point = FALSE, star.plot = FALSE,  
+          ellipse.level = 0.3,  
+          ggtheme = theme_minimal(),
+          rug = FALSE)+
+    xlab(data1[["labels"]][["x"]]) + ylab(data1[["labels"]][["y"]])+
+    theme(axis.title.x = element_text(size = 16,
+                                      face = "bold", 
+                                      vjust = 0.5, 
+                                      hjust = 0.5))+
+    theme(axis.title.y = element_text(size = 16,
+                                      face = "bold", 
+                                      vjust = 0.5, 
+                                      hjust = 0.5))+
+    theme_classic()
+
+
+meta <- meta(mets)
+dis_bray.f<- phyloseq::distance(mets, "bray")
+set.seed(002)
+adonis2(dis_bray.f~ meta$Month, perm=999)
+
+
+
+#BCS
+setwd("C:/Users/lihui/Desktop/公司/zhanghe/张贺--宠物猫肠道菌群课题")
+
+sp <- read.csv('assembly/species.csv',header = T, sep = ',', row.names = 1)
+tax <- read.csv('assembly/taxa.csv',header = T, sep = ',', row.names = 1)
+metas <- read.csv('metas/meta.csv',header = T, sep = ',', row.names = 1)
+
+sp <- round(100000*sp,0)
+OTU = otu_table(sp, taxa_are_rows = TRUE)
+TAX = tax_table(as.matrix(tax))
+sampledata<- sample_data(metas)
+physeq.sp = merge_phyloseq(OTU, TAX, sampledata)
+
+## 过滤掉流行率小于1%的物种
+met = filter_taxa(physeq.sp , function(x) sum(x > 0) > (0.01*length(x)), TRUE)
+
+mets <- subset_samples(met, ids == "TRUE" & BCS != "")
+
+col4<- c("#376b9c", "#ebc99c", "#b15e4a")
+my_comparisons <- list(c("L", "M"), c("M", "H"), c("L", "H"))
+
+## 4组
+s.sh <- plot_richness(mets, "BCS",  measures=NULL)
+s.data <- s.sh$data
+s.data$BCS <- factor(s.data$BCS, levels = c("L", "M", "H"))
+
+sub_s.data <- subset(s.data, variable %in% c("Observed"))
+p7 <- ggplot(data=sub_s.data, aes(x = BCS, y = value, group=BCS)) +
+    geom_boxplot(aes(x=BCS, fill=BCS), outlier.shape = NA, notch=FALSE) +
+    stat_summary(aes(x=BCS), fun.y=mean, geom="point", color = "white") +
+    geom_jitter(width=0.2, size=2, alpha = 0.7) +
+    scale_fill_manual(values=col4) +
+    theme(title=element_text(size=12,color="#4F4F4F"))+
+    stat_compare_means(comparisons = my_comparisons, paired = FALSE, color="black")+
+    theme(axis.text.x = element_text(size=12),axis.text.y = element_text(size=12)) + 
+    theme(panel.grid.major = element_blank(), panel.grid.minor = element_blank()) + 
+    theme(legend.title = element_blank())+ 
+    theme(legend.position='none')+
+    theme(plot.title = element_text(hjust = 0.5))+
+    labs(title= "", y="Observed MAGs", x="")+
+    theme_classic()
+
+sub_s.data <- subset(s.data, variable %in% c("Shannon"))
+p8 <- ggplot(data=sub_s.data, aes(x = BCS, y = value, group=BCS)) +
+    geom_boxplot(aes(x=BCS, fill=BCS), outlier.shape = NA, notch=FALSE) +
+    stat_summary(aes(x=BCS), fun.y=mean, geom="point", color = "white") +
+    geom_jitter(width=0.2, size=2, alpha = 0.7) +
+    scale_fill_manual(values=col4) +
+    theme(title=element_text(size=12,color="#4F4F4F"))+
+    stat_compare_means(comparisons = my_comparisons, paired = FALSE, color="black")+
+    theme(axis.text.x = element_text(size=12),axis.text.y = element_text(size=12)) + 
+    theme(panel.grid.major = element_blank(), panel.grid.minor = element_blank()) + 
+    theme(legend.title = element_blank())+ 
+    theme(legend.position='none')+
+    theme(plot.title = element_text(hjust = 0.5))+
+    labs(title= "", y="Shannon-index", x="")+
+    theme_classic()
+
+
+GP.ord <- ordinate(mets, "PCoA", "bray")
+data1<- plot_ordination(mets, GP.ord, color="BCS")
+data2 <- data1$data
+data2$BCS <- factor(data2$BCS, levels = c("L", "M", "H"))
+p9 <- ggscatter(data2, x= "Axis.1", y = "Axis.2", 
+                color = "BCS", palette = col4,
+                ellipse = TRUE,  
+                mean.point = FALSE, star.plot = FALSE,  
+                ellipse.level = 0.3,  
+                ggtheme = theme_minimal(),
+                rug = FALSE)+
+    xlab(data1[["labels"]][["x"]]) + ylab(data1[["labels"]][["y"]])+
+    theme(axis.title.x = element_text(size = 16,
+                                      face = "bold", 
+                                      vjust = 0.5, 
+                                      hjust = 0.5))+
+    theme(axis.title.y = element_text(size = 16,
+                                      face = "bold", 
+                                      vjust = 0.5, 
+                                      hjust = 0.5))+
+    theme_classic()
+
+
+meta <- meta(mets)
+dis_bray.f<- phyloseq::distance(mets, "bray")
+set.seed(002)
+adonis2(dis_bray.f~ meta$BCS, perm=999)
+
+(p1 + p2 + p3 + plot_layout(widths = c(0.5, 0.5, 1)))/
+     (p4 + p5 + p6 + plot_layout(widths = c(0.5, 0.5, 1)))/
+          (p7 + p8 + p9 + plot_layout(widths = c(0.5, 0.5, 1)))
+
+```

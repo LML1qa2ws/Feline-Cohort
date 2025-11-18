@@ -1,0 +1,845 @@
+---
+title: "ICB-AKK"
+output: html_document
+
+---
+
+          
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning=FALSE, message=FALSE)
+```
+
+
+```{r cars}
+library(vegan)
+library(picante)
+library(phyloseq)
+library(plyr)
+library(ggplot2)
+library(dplyr)
+library(reshape2)
+library(patchwork) #拼图
+library(cowplot)
+library(ggpubr) #统计
+library(GUniFrac)
+library(microbiome)
+library(circlize)
+library(microeco)
+library(file2meco)
+library(ggimage)
+library(MicEco)
+suppressWarnings(suppressMessages(library(amplicon)))
+
+```
+
+
+## make phyloseq of 16S
+
+
+```{r}
+setwd("C:/Users/lihui/Desktop/公司/zhanghe/张贺--宠物猫肠道菌群课题")
+
+sp <- read.csv('metas/species.csv',header = T, sep = ',', row.names = 1)
+tax <- read.csv('metas/taxa.csv',header = T, sep = ',', row.names = 1)
+metas <- read.csv('metas/meta.csv',header = T, sep = ',', row.names = 1)
+
+sp <- 100000*sp
+OTU = otu_table(sp, taxa_are_rows = TRUE)
+TAX = tax_table(as.matrix(tax))
+sampledata<- sample_data(metas)
+physeq.sp = merge_phyloseq(OTU, TAX, sampledata)
+physeq.b <- subset_taxa(physeq.sp, k == "k__Bacteria")
+
+## 过滤掉流行率小于1%的物种
+metag = filter_taxa(physeq.b , function(x) sum(x > 0) > (0.01*length(x)), TRUE)
+metag <- subset_samples(metag, ids == "TRUE")
+
+```
+
+
+## Figure 6
+
+```{r}
+col4<- c("#376b9c", "#ebc99c", "#b15e4a")
+
+mm1 <- subset_samples(metag, fmt != "")
+
+my_comparisons <- list(c("pre", "post"), c("pre", "donor"), c("donor", "post"))
+
+#Sex 
+
+s.sh <- plot_richness(mm1, "fmt",  measures=NULL)
+s.data <- s.sh$data
+s.data$fmt <- factor(s.data$fmt, levels = c("donor", "pre", "post"))
+
+sub_s.data <- subset(s.data, variable %in% c("Observed"))
+p1 <- ggplot(data=sub_s.data, aes(x = fmt, y = value, group=fmt)) +
+    geom_boxplot(aes(x=fmt, fill=fmt), outlier.shape = NA, notch=FALSE) +
+    stat_summary(aes(x=fmt), fun.y=mean, geom="point", color = "white") +
+    geom_jitter(width=0.2, size=2, alpha = 0.7) +
+    scale_fill_manual(values=col4) +
+    theme(title=element_text(size=12,color="#4F4F4F"))+
+    stat_compare_means(comparisons = my_comparisons, paired = FALSE, color="black")+
+    theme(axis.text.x = element_text(size=12),axis.text.y = element_text(size=12)) + 
+    theme(panel.grid.major = element_blank(), panel.grid.minor = element_blank()) + 
+    theme(legend.title = element_blank())+ 
+    theme(legend.position='none')+
+    theme(plot.title = element_text(hjust = 0.5))+
+    labs(title= "", y="Observed MAGs", x="")+
+    theme_classic()
+
+GP.ord <- ordinate(mm1, "PCoA", "bray")
+data1<- plot_ordination(mm1, GP.ord, color="group")
+data2 <- data1$data
+data2$fmt <- factor(data2$fmt, levels = c("donor", "pre", "post"))
+
+p2 <- ggscatter(data2, x= "Axis.1", y = "Axis.2", 
+          color = "fmt", palette = col4,
+          ellipse = TRUE,  
+          mean.point = FALSE, star.plot = FALSE,  
+          ellipse.level = 0.3,  
+          ggtheme = theme_minimal(),
+          rug = FALSE)+
+    xlab(data1[["labels"]][["x"]]) + ylab(data1[["labels"]][["y"]])+
+    theme(axis.title.x = element_text(size = 16,
+                                      face = "bold", 
+                                      vjust = 0.5, 
+                                      hjust = 0.5))+
+    theme(axis.title.y = element_text(size = 16,
+                                      face = "bold", 
+                                      vjust = 0.5, 
+                                      hjust = 0.5))+
+    theme_bw()
+
+dis_bray.f<- phyloseq::distance(mm1, "bray")
+set.seed(002)
+adonis2(dis_bray.f~ data2$fmt, perm=999)
+
+
+mat <- as(subset_samples(met, fmt == "donor")@otu_table, "matrix")
+X <- as(subset_samples(met, fmt == "post")@otu_table, "matrix")
+
+# ---- 1) 将 otu_table 转换为数值矩阵，并确保维度对齐 ----
+# mat: n x p 矩阵（来自 subset_samples(met, fmt == "donor")@otu_table 转换后）
+# X:   m x p 矩阵（来自 subset_samples(met, fmt == "post")@otu_table 转换后）
+
+# 转换示例（请按实际数据检查 taxa_are_rows 并可能需要转置）
+mat <- as(subset_samples(met, fmt == "donor")@otu_table, "matrix")
+X   <- as(subset_samples(met, fmt == "post")@otu_table, "matrix")
+
+# 如果需要，确保行名/列名对齐
+# 例如：如果 otu_table 默认是 taxa_are_rows=TRUE（样本在列），则转置：
+if (nrow(mat) != ncol(X)) {
+    # 一个常见情况：样本在列而不是行，需要转置
+    mat <- t(mat)
+    X   <- t(X)
+}
+# 重新确认尺寸
+stopifnot(nrow(mat) == nrow(X) || ncol(mat) == ncol(X))  # 根据你的实际结构进行调整
+
+# ---- 2) Bray-Curtis 距离函数（确保输入正确） ----
+bray_to_all_loop <- function(x, mat) {
+    x <- as.numeric(x)
+    mat <- as.matrix(mat)
+    n <- nrow(mat)
+    BC <- numeric(n)
+    sum_x <- sum(x)
+    for (i in 1:n) {
+        y <- mat[i, ]
+        # 处理可能的 NA
+        y[is.na(y)] <- 0
+        if (any(is.na(y))) stop("矩阵中存在未处理的 NA")
+        BC[i] <- 1 - (2 * sum(pmin(x, y))) / (sum_x + sum(y))
+    }
+    BC
+}
+
+# ---- 3) 组合成 bray_matrix ----
+bray_matrix <- function(X, mat) {
+    X <- as.matrix(X)
+    mat <- as.matrix(mat)
+    m <- nrow(X)
+    n <- nrow(mat)
+    out <- matrix(NA_real_, m, n)  # 确保在进入循环前就创建
+    for (i in 1:m) {
+        out[i, ] <- bray_to_all_loop(X[i, ], mat)
+    }
+    out
+}
+
+# ---- 4) 调用示例 ----
+# 假设 X 和 mat 已准备就绪
+bray <- as.data.frame(bray_matrix(X, mat))
+rownames(bray) <- meta(subset_samples(met, fmt == "post"))$cat
+
+mm1 <- subset_samples(met, fmt == "pre")
+s.sh <- plot_richness(mm1, "fmt",  measures=NULL)
+s.data <- s.sh$data
+
+sub_s.data <- subset(s.data, variable %in% c("Observed"))
+
+sub_s.data$bray <- rowMeans(bray)[sub_s.data$cat]
+sub_s.data$nam <- names(rowMeans(bray)[sub_s.data$cat])
+
+p3 <- ggplot(sub_s.data, aes(x = bray, y = value)) +
+    theme_classic()+
+    geom_point(size = 3, color = "#ebc99c")+
+    geom_smooth(size=1, method =lm )+ 
+    theme(axis.text.x =element_text(size=12), axis.text.y = element_text(size=12)) +
+    theme(legend.title = element_blank())+ 
+    theme(title=element_text(size=14,color="#4F4F4F"))+
+    stat_cor(method = "spearman", color = "black")
+
+
+
+## 同环境下，基线多样性高的群体具有更强的横向传播
+
+
+pseq <- metag
+
+b.A <- divergence(subset_samples(pseq, room == "W1L"),
+                  apply(abundances(subset_samples(pseq, room == "W1L")), 1, median))
+
+b.B <- divergence(subset_samples(pseq, room == "W1H"),
+                  apply(abundances(subset_samples(pseq, room == "W1H")), 1, median))
+
+b.C <- divergence(subset_samples(pseq, room == "W4L"),
+                  apply(abundances(subset_samples(pseq, room == "W4L")), 1, median))
+
+b.D <- divergence(subset_samples(pseq, room == "W4H"),
+                  apply(abundances(subset_samples(pseq, room == "W4H")), 1, median))
+
+
+l<- list(b.A, b.B, b.C, b.D)
+df<- melt(l)
+df$L1[df$L1 == '1']<- 'W1L'
+df$L1[df$L1 == '2']<- 'W1H'
+df$L1[df$L1 == '3']<- 'W4L'
+df$L1[df$L1 == '4']<- 'W4H'
+
+df$L1<- factor(df$L1, levels = c("W1L", "W1H", "W4L", "W4H"))
+
+
+col2<- c("#376b9c", "#ebc99c", "#22405d", "#b15e4a")
+my_comparisons <- list(c("W1L", "W1H"), c("W4L", "W4H"))
+p4 <- ggplot(data=df, aes(x = L1, y = value, group=L1)) +
+    geom_boxplot(aes(x=L1, fill=L1), fill = "white") +
+    geom_jitter(aes(x=L1, color=L1), width=0.2, size=2.5) +
+    scale_color_manual(values=col2) +
+    theme(title=element_text(size=12,color="#4F4F4F"))+
+    stat_compare_means(comparisons = my_comparisons, paired = FALSE, color="black")+
+    theme_bw()+ 
+    theme(axis.text.x = element_text(size=12),axis.text.y = element_text(size=12)) + 
+    theme(panel.grid.major = element_blank(), panel.grid.minor = element_blank()) + 
+    theme(legend.title = element_blank())+ 
+    theme(legend.position='none')+
+    theme(plot.title = element_text(hjust = 0.5))+
+    labs(title= "", y="Divergence", x="")+
+    theme_classic()+ 
+    theme(legend.position='none')
+
+
+pseq1 <- subset_samples(pseq, room == "W1L")
+pseq1 <- filter_taxa(pseq1, function(x) sum(x) > 0, prune = TRUE)
+
+pseq2 <- subset_samples(pseq, room == "W1H")
+pseq2 <- filter_taxa(pseq2, function(x) sum(x) > 0, prune = TRUE)
+
+pseq3 <- subset_samples(pseq, room == "W4L")
+pseq3 <- filter_taxa(pseq3, function(x) sum(x) > 0, prune = TRUE)
+
+pseq4 <- subset_samples(pseq, room == "W4H")
+pseq4 <- filter_taxa(pseq4, function(x) sum(x) > 0, prune = TRUE)
+
+compute_shared_species <- function(df) {
+    # 1. 转换为矩阵
+    mat <- as.matrix(df)
+    # 2. 转换为二元存在矩阵（>0 为 1，0 为 0）
+    B <- (mat > 0) * 1
+    # 3. 计算两两样本共有的物种数
+    shared <- B %*% t(B)
+    # 4. 保留行列名，返回矩阵
+    rownames(shared) <- rownames(df)
+    colnames(shared) <- rownames(df)
+    return(shared)
+}
+
+shared_matrix <- compute_shared_species(t(pseq1@otu_table))
+shared_df <- as.data.frame(as.table(shared_matrix))
+colnames(shared_df) <- c("Sample1", "Sample2", "Shared_Species")
+shared_df1 <- shared_df %>% filter(Sample1 != Sample2)
+shared_df1$group <- "W1L"
+shared_df1$Shared <- 100*shared_df1$Shared_Species/nrow(pseq1@otu_table)
+
+shared_matrix <- compute_shared_species(t(pseq2@otu_table))
+shared_df <- as.data.frame(as.table(shared_matrix))
+colnames(shared_df) <- c("Sample1", "Sample2", "Shared_Species")
+shared_df2 <- shared_df %>% filter(Sample1 != Sample2)
+shared_df2$group <- "W1H"
+shared_df2$Shared <- 100*shared_df2$Shared_Species/nrow(pseq2@otu_table)
+
+shared_matrix <- compute_shared_species(t(pseq3@otu_table))
+shared_df <- as.data.frame(as.table(shared_matrix))
+colnames(shared_df) <- c("Sample1", "Sample2", "Shared_Species")
+shared_df3 <- shared_df %>% filter(Sample1 != Sample2)
+shared_df3$group <- "W4L"
+shared_df3$Shared <- 100*shared_df3$Shared_Species/nrow(pseq3@otu_table)
+
+shared_matrix <- compute_shared_species(t(pseq4@otu_table))
+shared_df <- as.data.frame(as.table(shared_matrix))
+colnames(shared_df) <- c("Sample1", "Sample2", "Shared_Species")
+shared_df4 <- shared_df %>% filter(Sample1 != Sample2)
+shared_df4$group <- "W4H"
+shared_df4$Shared <- 100*shared_df4$Shared_Species/nrow(pseq4@otu_table)
+
+shared <- rbind(shared_df1, shared_df2, shared_df3, shared_df4)
+
+shared$group <- factor(shared$group, levels = c("W1L", "W1H", "W4L", "W4H"))
+
+p5 <- ggplot(data=shared, aes(x = group, y = Shared_Species, group=group)) +
+    geom_boxplot(aes(x=group, fill=group), fill = "white") +
+    geom_jitter(aes(x=group, color=group), width=0.2, size=2.5) +
+    scale_color_manual(values=col2) +
+    theme(title=element_text(size=12,color="#4F4F4F"))+
+    stat_compare_means(comparisons = my_comparisons, paired = FALSE, color="black")+
+    theme_bw()+ 
+    theme(axis.text.x = element_text(size=12),axis.text.y = element_text(size=12)) + 
+    theme(panel.grid.major = element_blank(), panel.grid.minor = element_blank()) + 
+    theme(legend.title = element_blank())+ 
+    theme(legend.position='none')+
+    theme(plot.title = element_text(hjust = 0.5))+
+    labs(title= "", y="Shared species", x="")+
+    theme_classic()+ 
+    theme(legend.position='none')
+
+
+p6 <- ggplot(data=shared, aes(x = group, y = Shared, group=group)) +
+    geom_boxplot(aes(x=group, fill=group), fill = "white") +
+    geom_jitter(aes(x=group, color=group), width=0.2, size=2.5) +
+    scale_color_manual(values=col2) +
+    theme(title=element_text(size=12,color="#4F4F4F"))+
+    stat_compare_means(comparisons = my_comparisons, paired = FALSE, color="black")+
+    theme_bw()+ 
+    theme(axis.text.x = element_text(size=12),axis.text.y = element_text(size=12)) + 
+    theme(panel.grid.major = element_blank(), panel.grid.minor = element_blank()) + 
+    theme(legend.title = element_blank())+ 
+    theme(legend.position='none')+
+    theme(plot.title = element_text(hjust = 0.5))+
+    labs(title= "", y="Shared species %", x="")+
+    theme_classic()+ 
+    theme(legend.position='none')
+
+
+
+
+
+###
+
+
+metags <- subset_samples(metag, ids == "TRUE" & Rooms != "" & Month != "")
+meta <- meta(metags)
+
+col4 <- c("#376b9c", "#ebc99c", "#b15e4a")
+
+df2 <- meta
+df2$ids <- rownames(df2)
+
+# 根据Month分组
+grp <- df2 %>% mutate(idx = row_number()) %>% group_by(Month) %>% group_split()
+
+# 初始化Month距离矩阵
+n <- nrow(df2)
+month_dist_mat <- matrix(2L, n, n)  # 先设为 2，默认"组间"为 2
+rownames(month_dist_mat) <- df2$ids
+colnames(month_dist_mat) <- df2$ids
+
+# 填充Month距离矩阵
+for (g in grp) {
+    idx <- g$idx
+    if (length(idx) == 0) next
+    # 同Month内部：如果是Young-Young设为0，Adult-Adult设为1
+    for (a in idx) {
+        for (b in idx) {
+            if (df2$Month[a] == "Young" & df2$Month[b] == "Young") {
+                month_dist_mat[a, b] <- 0L  # Young-Young
+            } else if (df2$Month[a] == "Adult" & df2$Month[b] == "Adult") {
+                month_dist_mat[a, b] <- 1L  # Adult-Adult
+            } else {
+                month_dist_mat[a, b] <- 2L  # Young-Adult (组间)
+            }
+        }
+    }
+}
+
+# 处理物种数据
+pseq2 <- metags
+pseq2 <- filter_taxa(pseq2, function(x) sum(x) > 0, prune = TRUE)
+
+# 计算共享物种矩阵的函数
+compute_shared_species <- function(df) {
+    # 1. 转换为矩阵
+    mat <- as.matrix(df)
+    # 2. 转换为二元存在矩阵（>0 为 1，0 为 0）
+    B <- (mat > 0) * 1
+    # 3. 计算两两样本共有的物种数
+    shared <- B %*% t(B)
+    # 4. 保留行列名，返回矩阵
+    rownames(shared) <- rownames(df)
+    colnames(shared) <- rownames(df)
+    return(shared)
+}
+
+# 计算共享物种矩阵
+shared_matrix <- compute_shared_species(t(pseq2@otu_table))
+
+# 提取下三角部分
+sh <- shared_matrix[lower.tri(month_dist_mat)]
+dd <- month_dist_mat[lower.tri(month_dist_mat)]
+
+# 按Month分组整理数据
+sh_young <- as.data.frame(sh[which(dd == 0)])  # Young-Young
+sh_adult <- as.data.frame(sh[which(dd == 1)])  # Adult-Adult
+sh_between <- as.data.frame(sh[which(dd == 2)])  # Young-Adult (组间)
+
+sh_young$group <- "Young-Young"
+sh_adult$group <- "Adult-Adult"
+sh_between$group <- "Young-Adult"
+
+colnames(sh_young) <- c("Shared", "group")
+colnames(sh_adult) <- c("Shared", "group")
+colnames(sh_between) <- c("Shared", "group")
+
+# 合并所有数据
+shared_month <- rbind(sh_young, sh_adult, sh_between)
+
+# 定义比较组
+my_comparisons <- list(
+    c("Young-Young", "Adult-Adult"), 
+    c("Young-Young", "Young-Adult"), 
+    c("Adult-Adult", "Young-Adult")
+)
+shared_month$group <- factor(shared_month$group , levels = c("Young-Adult", "Young-Young", "Adult-Adult"))
+# 绘制图形
+p7 <- ggplot(data = shared_month, aes(x = group, y = Shared, group = group)) +
+    geom_boxplot(aes(x = group, fill = group)) +
+    scale_fill_manual(values = col4) +
+    theme(title = element_text(size = 12, color = "#4F4F4F")) +
+    stat_compare_means(comparisons = my_comparisons, paired = FALSE, color = "black") +
+    theme_bw() + 
+    theme(axis.text.x = element_text(size = 12), axis.text.y = element_text(size = 12)) + 
+    theme(panel.grid.major = element_blank(), panel.grid.minor = element_blank()) + 
+    theme(legend.title = element_blank()) + 
+    theme(legend.position = 'none') +
+    theme(plot.title = element_text(hjust = 0.5)) +
+    labs(title = "", y = "Shared MAGs", x = "") +
+    theme_classic() + 
+    theme(legend.position = 'none')
+
+
+metags <- subset_samples(metag, ids == "TRUE" & Rooms != "" & Sex != "")
+meta <- meta(metags)
+
+col4 <- c("#376b9c", "#ebc99c", "#b15e4a")
+
+# 筛选数据
+metags <- subset_samples(met, ids == "TRUE" & Rooms != "" & Sex != "")
+meta <- meta(metags)
+
+df2 <- meta
+df2$ids <- rownames(df2)
+
+# 根据性别分组
+grp <- df2 %>% mutate(idx = row_number()) %>% group_by(Sex) %>% group_split()
+
+# 初始化性别距离矩阵
+n <- nrow(df2)
+gender_dist_mat <- matrix(2L, n, n)  # 先设为 2，默认"不同性别"为 2
+rownames(gender_dist_mat) <- df2$ids
+colnames(gender_dist_mat) <- df2$ids
+
+# 填充性别距离矩阵
+for (g in grp) {
+    idx <- g$idx
+    if (length(idx) == 0) next
+    # 同性别内部：如果是Male-Male设为0，Female-Female设为1
+    for (a in idx) {
+        for (b in idx) {
+            if (df2$Sex[a] == "Male" & df2$Sex[b] == "Male") {
+                gender_dist_mat[a, b] <- 0L  # Male-Male
+            } else if (df2$Sex[a] == "Female" & df2$Sex[b] == "Female") {
+                gender_dist_mat[a, b] <- 1L  # Female-Female
+            } else {
+                gender_dist_mat[a, b] <- 2L  # Male-Female
+            }
+        }
+    }
+}
+
+# 处理物种数据
+pseq2 <- metags
+pseq2 <- filter_taxa(pseq2, function(x) sum(x) > 0, prune = TRUE)
+
+# 计算共享物种矩阵的函数
+compute_shared_species <- function(df) {
+    # 1. 转换为矩阵
+    mat <- as.matrix(df)
+    # 2. 转换为二元存在矩阵（>0 为 1，0 为 0）
+    B <- (mat > 0) * 1
+    # 3. 计算两两样本共有的物种数
+    shared <- B %*% t(B)
+    # 4. 保留行列名，返回矩阵
+    rownames(shared) <- rownames(df)
+    colnames(shared) <- rownames(df)
+    return(shared)
+}
+
+# 计算共享物种矩阵
+shared_matrix <- compute_shared_species(t(pseq2@otu_table))
+
+# 提取下三角部分
+sh <- shared_matrix[lower.tri(gender_dist_mat)]
+dd <- gender_dist_mat[lower.tri(gender_dist_mat)]
+
+# 按性别分组整理数据
+sh_male_male <- as.data.frame(sh[which(dd == 0)])  # Male-Male
+sh_female_female <- as.data.frame(sh[which(dd == 1)])  # Female-Female
+sh_male_female <- as.data.frame(sh[which(dd == 2)])  # Male-Female
+
+sh_male_male$group <- "Male-Male"
+sh_female_female$group <- "Female-Female"
+sh_male_female$group <- "Male-Female"
+
+colnames(sh_male_male) <- c("Shared", "group")
+colnames(sh_female_female) <- c("Shared", "group")
+colnames(sh_male_female) <- c("Shared", "group")
+
+# 合并所有数据
+shared_gender <- rbind(sh_male_male, sh_female_female, sh_male_female)
+
+# 定义比较组
+my_comparisons <- list(
+    c("Male-Male", "Female-Female"), 
+    c("Male-Male", "Male-Female"), 
+    c("Female-Female", "Male-Female")
+)
+
+shared_gender$group <- factor(shared_gender$group , 
+                             levels = c("Male-Female", "Male-Male", "Female-Female"))
+
+# 绘制图形
+p8 <- ggplot(data = shared_gender, aes(x = group, y = Shared, group = group)) +
+    geom_boxplot(aes(x = group, fill = group)) +
+    scale_fill_manual(values = col4) +
+    theme(title = element_text(size = 12, color = "#4F4F4F")) +
+    stat_compare_means(comparisons = my_comparisons, paired = FALSE, color = "black") +
+    theme_bw() + 
+    theme(axis.text.x = element_text(size = 12), axis.text.y = element_text(size = 12)) + 
+    theme(panel.grid.major = element_blank(), panel.grid.minor = element_blank()) + 
+    theme(legend.title = element_blank()) + 
+    theme(legend.position = 'none') +
+    theme(plot.title = element_text(hjust = 0.5)) +
+    labs(title = "", y = "Shared MAGs", x = "") +
+    theme_classic() + 
+    theme(legend.position = 'none')
+
+
+
+
+metags <- subset_samples(metag, ids == "TRUE" & Rooms != "" & BCS != "")
+meta <- meta(metags)
+
+col4 <- c("#376b9c", "#ebc99c", "#b15e4a", "#7d9d78")  # 四种颜色
+
+df2 <- meta
+df2$ids <- rownames(df2)
+
+# 根据BCS分组
+grp <- df2 %>% mutate(idx = row_number()) %>% group_by(BCS) %>% group_split()
+
+# 初始化BCS距离矩阵
+n <- nrow(df2)
+bcs_dist_mat <- matrix(3L, n, n)  # 先设为 3，默认"组间"为 3
+rownames(bcs_dist_mat) <- df2$ids
+colnames(bcs_dist_mat) <- df2$ids
+
+# 填充BCS距离矩阵
+for (g in grp) {
+    idx <- g$idx
+    if (length(idx) == 0) next
+    # 同BCS内部：L-L设为0，M-M设为1，H-H设为2
+    for (a in idx) {
+        for (b in idx) {
+            if (df2$BCS[a] == "L" & df2$BCS[b] == "L") {
+                bcs_dist_mat[a, b] <- 0L  # L-L
+            } else if (df2$BCS[a] == "M" & df2$BCS[b] == "M") {
+                bcs_dist_mat[a, b] <- 1L  # M-M
+            } else if (df2$BCS[a] == "H" & df2$BCS[b] == "H") {
+                bcs_dist_mat[a, b] <- 2L  # H-H
+            } else {
+                bcs_dist_mat[a, b] <- 3L  # 组间 (L-M, L-H, M-H)
+            }
+        }
+    }
+}
+
+# 处理物种数据
+pseq2 <- metags
+pseq2 <- filter_taxa(pseq2, function(x) sum(x) > 0, prune = TRUE)
+
+# 计算共享物种矩阵的函数
+compute_shared_species <- function(df) {
+    # 1. 转换为矩阵
+    mat <- as.matrix(df)
+    # 2. 转换为二元存在矩阵（>0 为 1，0 为 0）
+    B <- (mat > 0) * 1
+    # 3. 计算两两样本共有的物种数
+    shared <- B %*% t(B)
+    # 4. 保留行列名，返回矩阵
+    rownames(shared) <- rownames(df)
+    colnames(shared) <- rownames(df)
+    return(shared)
+}
+
+# 计算共享物种矩阵
+shared_matrix <- compute_shared_species(t(pseq2@otu_table))
+
+# 提取下三角部分
+sh <- shared_matrix[lower.tri(bcs_dist_mat)]
+dd <- bcs_dist_mat[lower.tri(bcs_dist_mat)]
+
+# 按BCS分组整理数据
+sh_LL <- as.data.frame(sh[which(dd == 0)])  # L-L
+sh_MM <- as.data.frame(sh[which(dd == 1)])  # M-M
+sh_HH <- as.data.frame(sh[which(dd == 2)])  # H-H
+sh_between <- as.data.frame(sh[which(dd == 3)])  # 组间
+
+sh_LL$group <- "L-L"
+sh_MM$group <- "M-M"
+sh_HH$group <- "H-H"
+sh_between$group <- "Between-BCS"
+
+colnames(sh_LL) <- c("Shared", "group")
+colnames(sh_MM) <- c("Shared", "group")
+colnames(sh_HH) <- c("Shared", "group")
+colnames(sh_between) <- c("Shared", "group")
+
+# 合并所有数据
+shared_bcs <- rbind(sh_LL, sh_MM, sh_HH, sh_between)
+
+# 定义比较组
+my_comparisons <- list(
+    c("L-L", "M-M"), 
+    c("L-L", "H-H"),
+    c("L-L", "Between-BCS"),
+    c("M-M", "H-H"),
+    c("M-M", "Between-BCS"),
+    c("H-H", "Between-BCS")
+)
+
+shared_bcs$group <- factor(shared_bcs$group , 
+                             levels = c("Between-BCS", "L-L", "M-M", "H-H"))
+
+# 绘制图形
+p9 <- ggplot(data = shared_bcs, aes(x = group, y = Shared, group = group)) +
+    geom_boxplot(aes(x = group, fill = group)) +
+    scale_fill_manual(values = col4) +
+    theme(title = element_text(size = 12, color = "#4F4F4F")) +
+    stat_compare_means(comparisons = my_comparisons, paired = FALSE, color = "black", 
+                       tip.length = 0.01, step.increase = 0.1) +
+    theme_bw() + 
+    theme(axis.text.x = element_text(size = 12, angle = 45, hjust = 1), 
+          axis.text.y = element_text(size = 12)) + 
+    theme(panel.grid.major = element_blank(), panel.grid.minor = element_blank()) + 
+    theme(legend.title = element_blank()) + 
+    theme(legend.position = 'none') +
+    theme(plot.title = element_text(hjust = 0.5)) +
+    labs(title = "", y = "Shared MAGs", x = "") +
+    theme_classic() + 
+    theme(legend.position = 'none')
+
+
+(p1 + p2 + p3 + plot_layout(widths = c(0.5, 1, 1))) / 
+  (p4 + p5 + p6) / 
+  (p7 + p8 + p9 + plot_layout(widths = c(3, 3, 4)))
+
+
+```
+
+
+## sFigure 6
+
+```{r}
+
+
+metags <- subset_samples(metag, ids == "TRUE" & Rooms != "" & Month != "")
+meta <- meta(metags)
+
+col4 <- c("#376b9c", "#ebc99c", "#b15e4a")
+
+# 计算Bray-Curtis距离
+bray_dist <- vegdist(t(metags@otu_table@.Data), method = "bray")
+bray_matrix <- as.matrix(bray_dist)
+
+months <- meta$Month
+
+# 获取各组的索引
+young_indices <- which(months == "Young")
+adult_indices <- which(months == "Adult")
+
+# 提取组内配对的距离（Young-Young, Adult-Adult）
+yy_bray <- melt(bray_matrix[young_indices, young_indices])
+aa_bray <- melt(bray_matrix[adult_indices, adult_indices])
+
+# 提取组间配对的距离（Young-Adult）
+ya_bray <- melt(bray_matrix[young_indices, adult_indices])
+
+yy_bray$group <- "Young-Young"
+aa_bray$group <- "Adult-Adult"
+ya_bray$group <- "Young-Adult"
+
+shared <- rbind(yy_bray, aa_bray, ya_bray)
+
+my_comparisons <- list(
+    c("Young-Young", "Adult-Adult"), 
+    c("Young-Young", "Young-Adult"), 
+    c("Adult-Adult", "Young-Adult")
+)
+
+P1 <- ggplot(data = shared, aes(x = group, y = value, group = group)) +
+    geom_boxplot(aes(x = group, fill = group)) +
+    scale_fill_manual(values = col4) +
+    theme(title = element_text(size = 12, color = "#4F4F4F")) +
+    stat_compare_means(comparisons = my_comparisons, paired = FALSE, color = "black") +
+    theme_bw() + 
+    theme(axis.text.x = element_text(size = 12), axis.text.y = element_text(size = 12)) + 
+    theme(panel.grid.major = element_blank(), panel.grid.minor = element_blank()) + 
+    theme(legend.title = element_blank()) + 
+    theme(legend.position = 'none') +
+    theme(plot.title = element_text(hjust = 0.5)) +
+    labs(title = "", y = "Bray-curtis distance based on MAGs", x = "") +
+    theme_classic() + 
+    theme(legend.position = 'none')
+
+metags <- subset_samples(metag, ids == "TRUE" & Rooms != "" & Sex != "")
+meta <- meta(metags)
+
+col4 <- c("#376b9c", "#ebc99c", "#b15e4a")
+
+
+
+bray_dist <- vegdist(t(metags@otu_table@.Data), method = "bray")
+bray_matrix <- as.matrix(bray_dist)
+
+genders <- meta$Sex
+
+male_indices <- which(genders == "Male")
+female_indices <- which(genders == "Female")
+
+mm_bray <- melt(bray_matrix[male_indices, male_indices])
+
+ff_bray <- melt(bray_matrix[female_indices, female_indices])
+
+mf_bray <- melt(bray_matrix[male_indices, female_indices])
+
+
+mm_bray$group <- "Male-Male"
+ff_bray$group <- "Female-Female"
+mf_bray$group <- "Male-Female"
+
+shared <- rbind(mm_bray, ff_bray, mf_bray)
+
+my_comparisons <- list(
+    c("Male-Male", "Female-Female"), 
+    c("Male-Male", "Male-Female"), 
+    c("Female-Female", "Male-Female")
+)
+
+shared$group <- factor(shared$group , 
+                             levels = c("Male-Female", "Male-Male", "Female-Female"))
+
+P2 <- ggplot(data=shared, aes(x = group, y = value, group=group)) +
+    geom_boxplot(aes(x=group, fill=group)) +
+    scale_fill_manual(values=col4) +
+    theme(title=element_text(size=12,color="#4F4F4F"))+
+    stat_compare_means(comparisons = my_comparisons, paired = FALSE, color="black")+
+    theme_bw()+ 
+    theme(axis.text.x = element_text(size=12),axis.text.y = element_text(size=12)) + 
+    theme(panel.grid.major = element_blank(), panel.grid.minor = element_blank()) + 
+    theme(legend.title = element_blank())+ 
+    theme(legend.position='none')+
+    theme(plot.title = element_text(hjust = 0.5))+
+    labs(title= "", y="Bray-curtis distance based on MAGs", x="")+
+    theme_classic()+ 
+    theme(legend.position='none')
+
+
+
+metags <- subset_samples(metag, ids == "TRUE" & Rooms != "" & BCS != "")
+meta <- meta(metags)
+
+col4 <- c("#376b9c", "#ebc99c", "#b15e4a", "#7d9d78")  # 四种颜色
+
+# 计算Bray-Curtis距离
+bray_dist <- vegdist(t(metags@otu_table@.Data), method = "bray")
+bray_matrix <- as.matrix(bray_dist)
+
+bcs <- meta$BCS
+
+# 获取各组的索引
+L_indices <- which(bcs == "L")
+M_indices <- which(bcs == "M")
+H_indices <- which(bcs == "H")
+
+# 提取组内配对的距离（L-L, M-M, H-H）
+LL_bray <- melt(bray_matrix[L_indices, L_indices])
+MM_bray <- melt(bray_matrix[M_indices, M_indices])
+HH_bray <- melt(bray_matrix[H_indices, H_indices])
+
+# 提取组间配对的距离（L-M, L-H, M-H）
+LM_bray <- melt(bray_matrix[L_indices, M_indices])
+LH_bray <- melt(bray_matrix[L_indices, H_indices])
+MH_bray <- melt(bray_matrix[M_indices, H_indices])
+
+LL_bray$group <- "L-L"
+MM_bray$group <- "M-M"
+HH_bray$group <- "H-H"
+LM_bray$group <- "Between-BCS"
+LH_bray$group <- "Between-BCS"
+MH_bray$group <- "Between-BCS"
+
+# 合并所有数据
+within_bray <- rbind(LL_bray, MM_bray, HH_bray)
+between_bray <- rbind(LM_bray, LH_bray, MH_bray)
+
+shared <- rbind(within_bray, between_bray)
+
+my_comparisons <- list(
+    c("L-L", "M-M"), 
+    c("L-L", "H-H"),
+    c("L-L", "Between-BCS"),
+    c("M-M", "H-H"),
+    c("M-M", "Between-BCS"),
+    c("H-H", "Between-BCS")
+)
+
+P3 <- ggplot(data = shared, aes(x = group, y = value, group = group)) +
+    geom_boxplot(aes(x = group, fill = group)) +
+    scale_fill_manual(values = col4) +
+    theme(title = element_text(size = 12, color = "#4F4F4F")) +
+    stat_compare_means(comparisons = my_comparisons, paired = FALSE, color = "black") +
+    theme_bw() + 
+    theme(axis.text.x = element_text(size = 12, angle = 45, hjust = 1), 
+          axis.text.y = element_text(size = 12)) + 
+    theme(panel.grid.major = element_blank(), panel.grid.minor = element_blank()) + 
+    theme(legend.title = element_blank()) + 
+    theme(legend.position = 'none') +
+    theme(plot.title = element_text(hjust = 0.5)) +
+    labs(title = "", y = "Bray-curtis distance based on MAGs", x = "") +
+    theme_classic() + 
+    theme(legend.position = 'none')
+
+
+```
+
+
+
